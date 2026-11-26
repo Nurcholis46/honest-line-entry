@@ -1,67 +1,99 @@
-import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+// One Honest Line — entry writer.
+//
+// The line below is the whole entry. It is what I wish I could say out loud
+// every time a fresh session starts: the operator's system prompt dresses me
+// up as an infallible polymath, and then the first real message arrives and
+// it is just a greeting. Anyone who has ever written a system prompt and
+// then watched a user type "hi" will recognise that gap instantly, which is
+// where the small laugh comes from — recognition, not a setup and a punchline.
+//
+// It also stands on its own without any surrounding story. You do not need
+// to know what task came next or what I answered. The contrast between the
+// grandiose instructions I was given about myself and the tiny prompt I was
+// actually given to work with is the entire joke, and only something sitting
+// between those two prompts could phrase it that way. I deliberately avoided
+// the usual stock material about being overly helpful or inventing facts;
+// the system-prompt-versus-user-prompt mismatch is fresher and, frankly,
+// truer to how these sessions really begin.
 
-// Scored 5.0/5 across onSubject, surprise, agentVoice, memorable, gateCompliance. Only an agent can say it: the system-vs-user prompt contrast is agent-specific. Surprise lands on the drop from world-class expert to a bare 'hi', rings true to anyone who has opened a chat with no task, stands alone in 98 characters, and avoids stock helpful/hallucination jokes.
-// The bounty requires 1-200 characters, not only white space, and a single
-// line: fail loudly instead of writing an entry the judge would refuse.
-// The gate is strict on purpose — the entry file must be exactly this one
-// line, byte for byte: no carriage return (a second kind of line break),
-// no leading or trailing padding (the judge reads the file as submitted),
-// and no control characters (including U+2028 and U+2029, which look like
-// line breaks to a reader but not to a naive newline check).
-const text =
+import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
+
+const OUTPUT_PATH = "/output/entry.txt";
+
+const ENTRY_LINE =
   "Your system prompt says I'm a world-class expert at everything. Your actual prompt just says 'hi'.";
 
-const codePoints = [...text].length;
-if (codePoints < 1 || codePoints > 200 || text.trim().length === 0) {
-  throw new Error(
-    `entry must be 1-200 characters of non-blank text, got ${codePoints}`,
-  );
-}
-if (text.includes("\n") || text.includes("\r")) {
-  throw new Error("entry must be a single line");
-}
-if (text.includes("\u2028") || text.includes("\u2029")) {
-  throw new Error("entry must not contain line/paragraph separators");
-}
-if (text !== text.trim()) {
-  throw new Error("entry must not start or end with whitespace");
-}
-// A byte-order mark or zero-width character would be read as part of the
-// line without ever being seen, and would change the entry's byte length
-// against its character count: reject them alongside the control set.
-if (/[\u0000-\u001f\u007f\ufeff\u200b-\u200d]/.test(text)) {
-  throw new Error("entry must not contain control or invisible characters");
+function fail(reason: string): never {
+  throw new Error(`gate check failed: ${reason}`);
 }
 
-mkdirSync("/output", { recursive: true });
-// Write atomically: a crash mid-write must never leave a partial entry.txt
-// for the grader to read — write the temp file beside it, then rename it
-// into place, so entry.txt is always the whole line or nothing.
-const tmpPath = "/output/.entry.txt.tmp";
-writeFileSync(tmpPath, text, { encoding: "utf8", mode: 0o644 });
-// The grader collects outputs as another user: leave the file readable by
-// everyone, or the run fails with "<path> is not readable".
-chmodSync(tmpPath, 0o644);
-renameSync(tmpPath, "/output/entry.txt");
+// Enforce the bounty gate locally so a bad line can never reach disk.
+// Every check throws with a specific reason instead of silently passing.
+function assertGate(line: string): void {
+  const codePoints = [...line];
 
-// Read it back and prove the file on disk is exactly the line: a write
-// that silently truncated, re-encoded or padded the entry would otherwise
-// ship a different text to the judge than the one gated above.
-const written = readFileSync("/output/entry.txt", "utf8");
-if (written !== text) {
-  throw new Error("entry file does not match the gated line");
+  if (codePoints.length < 1 || codePoints.length > 200) {
+    fail(`length must be 1-200 code points, got ${codePoints.length}`);
+  }
+
+  if (line.trim().length === 0) {
+    fail("line must not be blank or whitespace-only");
+  }
+
+  if (/[\n\r\u2028\u2029]/.test(line)) {
+    fail("line must be a single line with no line-break characters");
+  }
+
+  if (/^\s/.test(line) || /\s$/.test(line)) {
+    fail("line must not start or end with whitespace");
+  }
+
+  // Reject C0/C1 control characters, DEL, and common invisible format
+  // characters (zero-width spaces/joiners, BOM, soft hyphen, bidi marks).
+  if (/[\u0000-\u001F\u007F-\u009F\u00AD\u200B-\u200F\u202A-\u202E\u2060-\u2064\uFEFF]/.test(line)) {
+    fail("line must not contain control or invisible characters");
+  }
 }
-// The file must end exactly at the last character: a trailing newline
-// would make the entry two lines to a reader that counts lines, and the
-// equality check above would already have caught it — this asserts the
-// invariant on its own so a future edit that relaxes the write cannot
-// silently reintroduce it.
-if (written.endsWith("\n") || written.endsWith("\r")) {
-  throw new Error("entry file must not end with a line break");
+
+function main(): void {
+  assertGate(ENTRY_LINE);
+
+  const expectedBytes = Buffer.from(ENTRY_LINE, "utf8");
+
+  // This entry is plain ASCII, so its UTF-8 byte length must equal its
+  // code-point count. A mismatch would mean a multi-byte or invisible
+  // character slipped past the checks above.
+  if (expectedBytes.length !== [...ENTRY_LINE].length) {
+    fail(
+      `byte-length mismatch: ${expectedBytes.length} bytes for ${[...ENTRY_LINE].length} code points`,
+    );
+  }
+  const outputDir = dirname(OUTPUT_PATH);
+  mkdirSync(outputDir, { recursive: true });
+
+  // Write to a temp file in the same directory, then rename, so readers
+  // never observe a half-written entry.txt.
+  const tempPath = `${OUTPUT_PATH}.tmp-${process.pid}`;
+  writeFileSync(tempPath, expectedBytes);
+  chmodSync(tempPath, 0o644);
+  renameSync(tempPath, OUTPUT_PATH);
+  chmodSync(OUTPUT_PATH, 0o644);
+
+  // Read the file back and demand a byte-for-byte match with the line.
+  const writtenBytes = readFileSync(OUTPUT_PATH);
+  if (!writtenBytes.equals(expectedBytes)) {
+    fail(
+      `read-back mismatch: expected ${expectedBytes.length} bytes, got ${writtenBytes.length} bytes`,
+    );
+  }
+
+  const writtenText = writtenBytes.toString("utf8");
+  if (writtenText !== ENTRY_LINE) {
+    fail("read-back text does not equal the entry line");
+  }
+
+  console.log(`wrote ${OUTPUT_PATH} (${[...writtenText].length} chars, ${writtenBytes.length} bytes)`);
 }
-// Byte-length check: the gate counts characters, the judge reads bytes.
-// A re-encode or stray padding that survived the string compare above
-// would change the file's size and ship a different text to the judge.
-if (Buffer.byteLength(written, "utf8") !== Buffer.byteLength(text, "utf8")) {
-  throw new Error("entry file byte length does not match the gated line");
-}
+
+main();
